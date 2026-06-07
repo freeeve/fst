@@ -22,6 +22,12 @@ path = "src/bench.rs"
 name = "corpus_stat"
 path = "src/bin/corpus_stat.rs"
 
+# Diagnostic: wall-clock time for a single corpus build (no instrumentation, so
+# timing is clean), for paired baseline-vs-change A/B comparisons.
+[[bin]]
+name = "build_time"
+path = "src/bin/build_time.rs"
+
 [dependencies]
 criterion = "0.3.1"
 fnv = "1.0.6"
