@@ -17,7 +17,15 @@ name = "fst"
 harness = false
 path = "src/bench.rs"
 
+# Diagnostic: deterministic allocation counts for one corpus build (E1/E3).
+[[bin]]
+name = "corpus_stat"
+path = "src/bin/corpus_stat.rs"
+
 [dependencies]
 criterion = "0.3.1"
 fnv = "1.0.6"
 fst = { path = "..", features = ["levenshtein"] }
+# Optional: build with `--features mimalloc` to swap the global allocator (E1).
+# The optional dependency implicitly defines a matching `mimalloc` feature.
+mimalloc = { version = "0.1", optional = true }

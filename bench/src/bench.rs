@@ -1,6 +1,15 @@
 #![allow(warnings)]
 
+// Swap the global allocator to mimalloc when built with `--features mimalloc`
+// (E1: testing whether a faster allocator, not fst itself, explains a build gap
+// vs. the Go port). The default build keeps the system allocator.
+#[cfg(feature = "mimalloc")]
+#[global_allocator]
+static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::env;
+use std::fs;
 use std::iter::FromIterator;
 use std::sync::Arc;
 use std::time::Duration;
@@ -81,6 +90,71 @@ fn build(c: &mut Criterion) {
             assert_eq!(words.len(), map.len());
         });
     });
+
+    build_corpus(c);
+}
+
+// build_corpus benches a single full Map build over an external corpus file
+// named by the FST_BENCH_CORPUS environment variable (one "key<TAB>value" line
+// per entry, keys pre-sorted bytewise). When the variable is unset the bench is
+// not registered, so the default suite is unchanged. This isolates a large,
+// real-world build the way the small in-repo word lists cannot.
+fn build_corpus(c: &mut Criterion) {
+    let path = match env::var("FST_BENCH_CORPUS") {
+        Ok(p) if !p.is_empty() => p,
+        _ => return,
+    };
+    let entries = load_corpus(&path);
+    let total_bytes: u64 = entries.iter().map(|(k, _)| k.len() as u64).sum();
+    let nkeys = entries.len();
+    // Builds of multi-million-key corpora take seconds, so few samples fit in any
+    // sane window; smaller corpora build in milliseconds, where many samples give
+    // criterion the statistics it needs to resolve small (e.g. allocator) deltas.
+    // FST_BENCH_SAMPLES / FST_BENCH_MEAS_SECS override the defaults for repeated
+    // averaging runs.
+    let sample_size = env::var("FST_BENCH_SAMPLES")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(if nkeys <= 1_500_000 { 50 } else { 10 });
+    let meas_secs = env::var("FST_BENCH_MEAS_SECS")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(20u64);
+    let benchmark = Benchmark::new("fst/map", move |b| {
+        b.iter(|| {
+            let map =
+                fst::Map::from_iter(entries.iter().map(|(k, v)| (k, *v)))
+                    .unwrap();
+            assert_eq!(nkeys, map.len());
+        });
+    })
+    .throughput(Throughput::Bytes(total_bytes))
+    .sample_size(sample_size)
+    .warm_up_time(Duration::from_secs(2))
+    .measurement_time(Duration::from_secs(meas_secs));
+    c.bench("build_corpus", benchmark);
+}
+
+// load_corpus reads a "key<TAB>value" corpus file into sorted (key, value)
+// pairs. Keys are taken verbatim as bytes; values parse as decimal u64.
+fn load_corpus(path: &str) -> Vec<(Vec<u8>, u64)> {
+    let text = fs::read_to_string(path)
+        .unwrap_or_else(|e| panic!("read corpus {path}: {e}"));
+    let mut entries = Vec::new();
+    for line in text.lines() {
+        if line.is_empty() {
+            continue;
+        }
+        let mut it = line.splitn(2, '\t');
+        let key = it.next().unwrap();
+        let val: u64 = it
+            .next()
+            .unwrap_or("0")
+            .parse()
+            .unwrap_or_else(|_| panic!("bad value in corpus line: {line:?}"));
+        entries.push((key.as_bytes().to_vec(), val));
+    }
+    entries
 }
 
 fn search(c: &mut Criterion) {
