@@ -942,7 +942,7 @@ mod tests {
         let bnode = BuilderNode {
             is_final: false,
             final_output: Output::zero(),
-            trans: vec![],
+            trans: vec![].into(),
         };
         let (addr, buf) = compile(&bnode);
         let node = Node::new(VERSION, addr, &buf);
@@ -955,7 +955,7 @@ mod tests {
         let bnode = BuilderNode {
             is_final: false,
             final_output: Output::zero(),
-            trans: vec![trans(20, b'a')],
+            trans: vec![trans(20, b'a')].into(),
         };
         let (addr, buf) = compile(&bnode);
         let node = Node::new(VERSION, addr, &buf);
@@ -968,7 +968,7 @@ mod tests {
         let bnode = BuilderNode {
             is_final: false,
             final_output: Output::zero(),
-            trans: vec![trans(2, b'\xff')],
+            trans: vec![trans(2, b'\xff')].into(),
         };
         let (addr, buf) = compile(&bnode);
         let node = Node::new(VERSION, addr, &buf);
@@ -988,7 +988,8 @@ mod tests {
                 trans(5, b'd'),
                 trans(6, b'e'),
                 trans(7, b'f'),
-            ],
+            ]
+            .into(),
         };
         let (addr, buf) = compile(&bnode);
         let node = Node::new(VERSION, addr, &buf);

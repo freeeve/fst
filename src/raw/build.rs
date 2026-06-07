@@ -1,4 +1,6 @@
+use std::hash::{Hash, Hasher};
 use std::io;
+use std::ops::{Deref, DerefMut};
 
 use crate::bytes;
 use crate::error::Result;
@@ -87,7 +89,130 @@ struct BuilderNodeUnfinished {
 pub struct BuilderNode {
     pub is_final: bool,
     pub final_output: Output,
-    pub trans: Vec<Transition>,
+    pub trans: Trans,
+}
+
+/// Transition storage for a builder node that keeps the overwhelmingly common
+/// single-transition case (a linear suffix chain) inline, spilling to the heap
+/// only when a node has more than one transition (a branch). This avoids a heap
+/// allocation per compiled node — the dominant build-time allocation — with no
+/// added dependency. It dereferences to a `[Transition]` slice, so every read
+/// site is unchanged.
+#[derive(Clone, Debug)]
+pub(crate) enum Trans {
+    None,
+    One(Transition),
+    Many(Vec<Transition>),
+}
+
+impl Trans {
+    fn push(&mut self, t: Transition) {
+        match self {
+            Trans::None => *self = Trans::One(t),
+            Trans::One(first) => *self = Trans::Many(vec![*first, t]),
+            Trans::Many(v) => v.push(t),
+        }
+    }
+
+    fn clear(&mut self) {
+        // Keep an already-spilled heap buffer so the registry can reuse it
+        // across `clone_from` calls (matching the old `Vec` behavior). Equality
+        // and hashing compare the slice, so a temporarily empty `Many` — or a
+        // `Many` holding a single transition — stays correct.
+        match self {
+            Trans::Many(v) => v.clear(),
+            _ => *self = Trans::None,
+        }
+    }
+}
+
+impl Default for Trans {
+    fn default() -> Trans {
+        Trans::None
+    }
+}
+
+impl Deref for Trans {
+    type Target = [Transition];
+
+    fn deref(&self) -> &[Transition] {
+        match self {
+            Trans::None => &[],
+            Trans::One(t) => std::slice::from_ref(t),
+            Trans::Many(v) => v.as_slice(),
+        }
+    }
+}
+
+impl DerefMut for Trans {
+    fn deref_mut(&mut self) -> &mut [Transition] {
+        match self {
+            Trans::None => &mut [],
+            Trans::One(t) => std::slice::from_mut(t),
+            Trans::Many(v) => v.as_mut_slice(),
+        }
+    }
+}
+
+// Equality and hashing compare the transition sequence via the slice, so they
+// match the previous `Vec<Transition>` semantics regardless of the inline/heap
+// representation — the registry's node dedup is byte-for-byte unchanged.
+impl PartialEq for Trans {
+    fn eq(&self, other: &Trans) -> bool {
+        self.deref() == other.deref()
+    }
+}
+
+impl Eq for Trans {}
+
+impl Hash for Trans {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.deref().hash(state);
+    }
+}
+
+impl Extend<Transition> for Trans {
+    fn extend<I: IntoIterator<Item = Transition>>(&mut self, iter: I) {
+        for t in iter {
+            self.push(t);
+        }
+    }
+}
+
+impl std::iter::FromIterator<Transition> for Trans {
+    fn from_iter<I: IntoIterator<Item = Transition>>(iter: I) -> Trans {
+        let mut trans = Trans::None;
+        trans.extend(iter);
+        trans
+    }
+}
+
+impl From<Vec<Transition>> for Trans {
+    fn from(v: Vec<Transition>) -> Trans {
+        match v.len() {
+            0 => Trans::None,
+            1 => Trans::One(v[0]),
+            _ => Trans::Many(v),
+        }
+    }
+}
+
+impl<'a> IntoIterator for &'a Trans {
+    type Item = &'a Transition;
+    type IntoIter = std::slice::Iter<'a, Transition>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.deref().iter()
+    }
+}
+
+impl<'a> IntoIterator for &'a mut Trans {
+    type Item = &'a mut Transition;
+    type IntoIter = std::slice::IterMut<'a, Transition>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.deref_mut().iter_mut()
+    }
 }
 
 #[derive(Debug)]
@@ -459,7 +584,7 @@ impl Clone for BuilderNode {
         self.is_final = source.is_final;
         self.final_output = source.final_output;
         self.trans.clear();
-        self.trans.extend(source.trans.iter());
+        self.trans.extend(source.trans.iter().copied());
     }
 }
 
@@ -468,7 +593,7 @@ impl Default for BuilderNode {
         BuilderNode {
             is_final: false,
             final_output: Output::zero(),
-            trans: vec![],
+            trans: Trans::None,
         }
     }
 }
